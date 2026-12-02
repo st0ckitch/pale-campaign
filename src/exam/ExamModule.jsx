@@ -5,7 +5,7 @@ import { generateSimilar } from '../lib/generate.js'
 import AnswerInput from './AnswerInput.jsx'
 
 // An answer counts as filled if it's non-empty text or an image (drawn/photo).
-const answerFilled = (a) => a != null && (typeof a === 'object' ? !!a.image : String(a).trim() !== '')
+const answerFilled = (a) => a != null && (Array.isArray(a) ? a.length > 0 : typeof a === 'object' ? !!a.image : String(a).trim() !== '')
 import { useReducedMotion } from '../lib/useReducedMotion.js'
 import MathText from '../components/MathText.jsx'
 import BrandLogo from '../components/BrandLogo.jsx'
@@ -118,6 +118,7 @@ export default function ExamModule({ theme: t, toast, aiOn = false, onConnect, q
   const [resumeData, setResumeData] = useState(null) // unfinished attempt found in storage
   const [results, setResults] = useState(null)
   const [askFor, setAskFor] = useState(null) // question being discussed
+  const [showTexts, setShowTexts] = useState(false) // reading-texts (insert) panel
   const abortRef = useRef(null)
 
   const qsig = useMemo(() => questions.map((q) => q.id).join('|'), [questions])
@@ -225,7 +226,7 @@ export default function ExamModule({ theme: t, toast, aiOn = false, onConnect, q
             type: q.type,
             marks: Number(q.marks) || 1,
             correctAnswer: q.correctAnswer,
-            answer: isImg ? (raw.kind === 'photo' ? '[photographed answer]' : '[drawn answer]') : String(raw ?? ''),
+            answer: isImg ? (raw.kind === 'photo' ? '[photographed answer]' : '[drawn answer]') : Array.isArray(raw) ? raw.join(' · ') : String(raw ?? ''),
             thumb: isImg ? await answerThumb(raw) : null,
             answered: r.answered,
             score: r.score,
@@ -331,6 +332,8 @@ export default function ExamModule({ theme: t, toast, aiOn = false, onConnect, q
           onSubmit={submit}
           onAsk={() => setAskFor(q)}
           saveState={saveState}
+          meta={meta}
+          onShowTexts={() => setShowTexts(true)}
         />
       )}
 
@@ -352,6 +355,10 @@ export default function ExamModule({ theme: t, toast, aiOn = false, onConnect, q
           genBusy={genBusy}
         />
       )}
+
+      {showTexts && meta?.resources?.length ? (
+        <ReadingTexts t={t} resources={meta.resources} onClose={() => setShowTexts(false)} reduceMotion={reduceMotion} />
+      ) : null}
 
       {askFor && (
         <AskAIPanel
@@ -381,6 +388,12 @@ function Intro({ t, onStart, resume, onResume, reduceMotion, aiOn, onConnect, to
       <div style={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', fontWeight: 700, color: 'rgba(var(--text-rgb),0.4)' }}>
         Exam simulator{meta.subject ? ` · ${meta.subject}` : ''}
       </div>
+      {meta.official ? (
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, marginTop: 10, padding: '6px 13px', borderRadius: 999, background: t.hexA(t.OK, 0.1), border: `1px solid ${t.hexA(t.OK, 0.35)}`, fontSize: 11.5, fontWeight: 700, color: t.OK }}>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>
+          Official paper — answer key locked to the mark scheme
+        </div>
+      ) : null}
       <h1 style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 600, letterSpacing: '-0.03em', fontSize: 'clamp(30px,4vw,46px)', margin: '12px 0 0' }}>
         {meta.title}
       </h1>
@@ -397,9 +410,9 @@ function Intro({ t, onStart, resume, onResume, reduceMotion, aiOn, onConnect, to
       {meta.paper && (meta.paper.course || meta.paper.level || meta.paper.paper || meta.paper.calculator != null) ? (
         <div style={{ display: 'flex', gap: 8, marginTop: 18, flexWrap: 'wrap' }}>
           {[
-            meta.paper.course ? `Mathematics ${meta.paper.course}` : null,
+            meta.paper.course ? (String(meta.paper.course).length <= 4 ? `Mathematics ${meta.paper.course}` : meta.paper.course) : null,
             meta.paper.level || null,
-            meta.paper.paper ? `Paper ${String(meta.paper.paper).replace(/^p/i, '')}` : null,
+            meta.paper.paper ? (/paper/i.test(String(meta.paper.paper)) ? meta.paper.paper : `Paper ${meta.paper.paper}`) : null,
             meta.paper.calculator == null ? null : meta.paper.calculator ? 'Calculator allowed' : 'No calculator',
           ].filter(Boolean).map((label) => (
             <span
@@ -501,7 +514,7 @@ function Intro({ t, onStart, resume, onResume, reduceMotion, aiOn, onConnect, to
 // ---------------------------------------------------------------------------
 function ActiveExam({
   t, q, questions, total, current, setCurrent, answers, setAnswer, flagged, toggleFlag,
-  answeredCount, secondsLeft, lowTime, onSubmit, onAsk, saveState,
+  answeredCount, secondsLeft, lowTime, onSubmit, onAsk, saveState, meta, onShowTexts,
 }) {
   const progress = (answeredCount / total) * 100
   const timerColor = lowTime ? t.CORAL : t.accent
@@ -605,7 +618,38 @@ function ActiveExam({
           <div style={{ marginTop: 8, fontSize: 13.5, color: 'rgba(var(--text-rgb),0.55)' }}>{q.prompt}</div>
 
           {/* answer area */}
-          {q.type === 'mcq' ? (
+          {q.type === 'mcq' && q.multi ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11, marginTop: 22 }}>
+              <div style={{ fontSize: 12.5, color: 'rgba(var(--text-rgb),0.55)' }}>
+                Select {q.correctAnswers?.length || 2} options.
+              </div>
+              {q.options.map((opt, i) => {
+                const picked = Array.isArray(answers[q.id]) ? answers[q.id] : []
+                const sel = picked.includes(opt)
+                const max = q.correctAnswers?.length || 2
+                return (
+                  <button
+                    key={opt}
+                    onClick={() => {
+                      const next = sel ? picked.filter((p) => p !== opt) : picked.length < max ? [...picked, opt] : picked
+                      setAnswer(q.id, next)
+                    }}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', borderRadius: 14,
+                      cursor: 'pointer', textAlign: 'left', fontSize: 14.5, fontFamily: "'Manrope',sans-serif",
+                      transition: `all .18s ${t.EASE}`,
+                      background: sel ? t.hexA(t.accent, 0.14) : 'rgba(var(--fill-rgb),0.04)',
+                      border: `1px solid ${sel ? t.hexA(t.accent, 0.55) : 'rgba(var(--fill-rgb),0.10)'}`,
+                      color: t.INK,
+                    }}
+                  >
+                    <span style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 700, border: `1.5px solid ${sel ? t.accent : 'rgba(var(--fill-rgb),0.3)'}`, background: sel ? t.accent : 'transparent', color: '#0B0D10' }}>{sel ? '✓' : ''}</span>
+                    {opt}
+                  </button>
+                )
+              })}
+            </div>
+          ) : q.type === 'mcq' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 11, marginTop: 22 }}>
               {q.options.map((opt, i) => {
                 const sel = answers[q.id] === opt
@@ -666,6 +710,11 @@ function ActiveExam({
             <button onClick={onAsk} style={{ ...t.ghostBtn, marginLeft: 'auto' }}>
               Ask AI 💡
             </button>
+            {meta?.resources?.length ? (
+              <button onClick={onShowTexts} style={{ ...t.ghostBtn }}>
+                📄 Reading texts
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -1195,5 +1244,54 @@ function SourceTag({ source, t }) {
     >
       {s.label}
     </span>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Reading texts (the paper's insert). Opaque panel — no backdrop-filter, the
+// nested-blur combination renders blank on some GPUs.
+// ---------------------------------------------------------------------------
+function ReadingTexts({ t, resources, onClose, reduceMotion }) {
+  const [tab, setTab] = useState(0)
+  const r = resources[Math.max(0, Math.min(tab, resources.length - 1))]
+  return (
+    <>
+      <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'var(--scrim)', zIndex: 60 }} />
+      <div
+        role="dialog"
+        aria-label="Reading texts"
+        style={{
+          position: 'fixed', top: '50%', left: '50%', transform: 'translate(-50%,-50%)',
+          width: 'min(760px, 100vw - 32px)', height: 'min(80vh, 720px)',
+          display: 'flex', flexDirection: 'column',
+          background: 'var(--panel-bg)', border: `1px solid ${t.hexA(t.accent, 0.3)}`,
+          borderRadius: 22, boxShadow: '0 30px 80px rgba(0,0,0,0.35)', zIndex: 61,
+          animation: reduceMotion ? 'none' : 'qgfadein .22s ease both',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '16px 18px 12px', borderBottom: '1px solid rgba(var(--fill-rgb),0.08)', flexWrap: 'wrap' }}>
+          {resources.map((res, i) => (
+            <button
+              key={res.title}
+              onClick={() => setTab(i)}
+              style={{
+                padding: '7px 14px', borderRadius: 999, fontSize: 12.5, fontWeight: 700, cursor: 'pointer',
+                fontFamily: "'Manrope',sans-serif",
+                border: `1px solid ${i === tab ? t.hexA(t.accent, 0.55) : 'rgba(var(--fill-rgb),0.12)'}`,
+                background: i === tab ? t.hexA(t.accent, 0.16) : 'rgba(var(--fill-rgb),0.04)',
+                color: i === tab ? 'var(--ink)' : 'rgba(var(--text-rgb),0.6)',
+              }}
+            >
+              {res.title.split('—')[0].trim()}
+            </button>
+          ))}
+          <button onClick={onClose} aria-label="Close" style={{ marginLeft: 'auto', width: 30, height: 30, borderRadius: 9, border: '1px solid rgba(var(--fill-rgb),0.12)', background: 'rgba(var(--fill-rgb),0.05)', color: 'rgba(var(--text-rgb),0.7)', cursor: 'pointer', fontSize: 14 }}>✕</button>
+        </div>
+        <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px' }}>
+          <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 10 }}>{r.title}</div>
+          <div style={{ fontSize: 14, lineHeight: 1.7, whiteSpace: 'pre-wrap', color: 'rgba(var(--text-rgb),0.85)' }}>{r.body}</div>
+        </div>
+      </div>
+    </>
   )
 }

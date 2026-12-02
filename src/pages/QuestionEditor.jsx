@@ -57,9 +57,13 @@ const partKey = (i) => String.fromCharCode(97 + i) // a, b, c…
 // publishing. Emits patches via onChange. Supports IB-style multi-part
 // questions: the main prompt becomes the shared stem and each part carries its
 // own prompt/marks/answer/scheme.
-export default function QuestionEditor({ t, q, index, onChange, onRemove, onMoveUp, onMoveDown, canUp, canDown }) {
+export default function QuestionEditor({ t, q, index, onChange, onRemove, onMoveUp, onMoveDown, canUp, canDown, locked = false }) {
   const input = { width: '100%', padding: '10px 12px', borderRadius: 10, background: 'var(--input-bg)', border: `1px solid ${fill(0.12)}`, color: 'var(--ink)', fontSize: 13.5, fontFamily: "'Manrope',sans-serif", outline: 'none' }
   const label = { fontSize: 10.5, letterSpacing: '0.06em', textTransform: 'uppercase', fontWeight: 700, color: sub(0.4), margin: '0 0 6px', display: 'block' }
+  // Everything that defines the ANSWER KEY (answers, accepted/rejected
+  // variants, schemes, marks, structure) is frozen while locked; prompts and
+  // topics stay editable for typo fixes.
+  const lockWrap = locked ? { pointerEvents: 'none', opacity: 0.55 } : {}
   const parts = Array.isArray(q.parts) && q.parts.length ? q.parts : null
   const isMcq = !parts && q.type === 'mcq'
   const options = q.options || []
@@ -125,20 +129,27 @@ export default function QuestionEditor({ t, q, index, onChange, onRemove, onMove
     <div style={{ padding: 16, borderRadius: 14, background: fill(0.03), border: `1px solid ${fill(0.08)}` }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
         <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 13, color: t.accent }}>Q{index + 1}</span>
-        {!parts && <div style={{ display: 'flex', gap: 6 }}>{typeChip('text', 'Written')}{typeChip('mcq', 'Multiple choice')}</div>}
-        <button onClick={parts ? unsplit : splitIntoParts} style={chipBtn(!!parts)}>
-          {parts ? `Parts (${parts.length}) — merge back` : 'Split into parts (a), (b)…'}
-        </button>
+        {locked && (
+          <span title="Answer keys are locked — unlock from the toolbar above to change answers or marks" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, fontWeight: 700, padding: '3px 9px', borderRadius: 999, background: t.hexA(t.OK, 0.1), border: `1px solid ${t.hexA(t.OK, 0.35)}`, color: t.OK }}>
+            🔒 Key locked
+          </span>
+        )}
+        {!parts && !locked && <div style={{ display: 'flex', gap: 6 }}>{typeChip('text', 'Written')}{typeChip('mcq', 'Multiple choice')}</div>}
+        {!locked && (
+          <button onClick={parts ? unsplit : splitIntoParts} style={chipBtn(!!parts)}>
+            {parts ? `Parts (${parts.length}) — merge back` : 'Split into parts (a), (b)…'}
+          </button>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
           <span style={{ fontSize: 11.5, color: sub(0.5) }}>Marks</span>
-          {parts ? (
-            <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 13.5, color: 'var(--ink)', padding: '4px 10px', borderRadius: 8, background: fill(0.05), border: `1px solid ${fill(0.12)}` }}>{partsMarks}</span>
+          {parts || locked ? (
+            <span style={{ fontFamily: "'Space Grotesk',sans-serif", fontWeight: 700, fontSize: 13.5, color: 'var(--ink)', padding: '4px 10px', borderRadius: 8, background: fill(0.05), border: `1px solid ${fill(0.12)}` }}>{parts ? partsMarks : q.marks ?? 1}</span>
           ) : (
             <input type="number" min="1" value={q.marks ?? 1} onChange={(e) => onChange({ marks: Math.max(1, Math.round(Number(e.target.value) || 1)) })} style={{ ...input, width: 56, padding: '6px 8px', textAlign: 'center' }} />
           )}
-          <button onClick={onMoveUp} disabled={!canUp} title="Move up" style={{ ...iconBtn, opacity: canUp ? 1 : 0.4 }}>↑</button>
-          <button onClick={onMoveDown} disabled={!canDown} title="Move down" style={{ ...iconBtn, opacity: canDown ? 1 : 0.4 }}>↓</button>
-          <button onClick={onRemove} title="Remove" style={{ ...iconBtn, color: t.CORAL, borderColor: t.hexA(t.CORAL, 0.4) }}>✕</button>
+          {!locked && <button onClick={onMoveUp} disabled={!canUp} title="Move up" style={{ ...iconBtn, opacity: canUp ? 1 : 0.4 }}>↑</button>}
+          {!locked && <button onClick={onMoveDown} disabled={!canDown} title="Move down" style={{ ...iconBtn, opacity: canDown ? 1 : 0.4 }}>↓</button>}
+          {!locked && <button onClick={onRemove} title="Remove" style={{ ...iconBtn, color: t.CORAL, borderColor: t.hexA(t.CORAL, 0.4) }}>✕</button>}
         </div>
       </div>
 
@@ -166,41 +177,51 @@ export default function QuestionEditor({ t, q, index, onChange, onRemove, onMove
                 </div>
               </div>
               <textarea value={p.prompt || ''} onChange={(e) => setPart(i, { prompt: e.target.value })} placeholder={`Part (${p.key || partKey(i)}) question`} style={{ ...input, minHeight: 42, resize: 'vertical' }} />
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
-                <input value={p.correctAnswer || ''} onChange={(e) => setPart(i, { correctAnswer: e.target.value })} placeholder="Model answer" style={input} />
-                <input value={(p.acceptedAnswers || []).join(', ')} onChange={(e) => setPart(i, { acceptedAnswers: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="Accepted exact answers (comma-sep)" style={input} />
-              </div>
-              <div style={{ marginTop: 8 }}>
-                <SchemeField value={p.markScheme} onCommit={(scheme) => setPart(i, schemePatch(scheme))} input={input} label={label} />
+              <div style={lockWrap}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 8 }}>
+                  <input value={p.correctAnswer || ''} onChange={(e) => setPart(i, { correctAnswer: e.target.value })} placeholder="Model answer" style={input} />
+                  <input value={(p.acceptedAnswers || []).join(', ')} onChange={(e) => setPart(i, { acceptedAnswers: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="Accepted exact answers (comma-sep)" style={input} />
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <input value={(p.doNotAccept || []).join(', ')} onChange={(e) => setPart(i, { doNotAccept: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="Do NOT accept (comma-sep) — answers that score 0" style={input} />
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <SchemeField value={p.markScheme} onCommit={(scheme) => setPart(i, schemePatch(scheme))} input={input} label={label} />
+                </div>
               </div>
             </div>
           ))}
-          {parts.length < 8 && (
+          {!locked && parts.length < 8 && (
             <button onClick={addPart} style={{ alignSelf: 'flex-start', fontSize: 12, fontWeight: 600, color: t.accent, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>
               + Add part ({partKey(parts.length)})
             </button>
           )}
         </div>
       ) : isMcq ? (
-        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8, ...lockWrap }}>
           <label style={label}>Options — tap the circle to mark the correct one</label>
           {options.map((o, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <button onClick={() => onChange({ correctAnswer: options[i] })} title="Mark correct" style={{ width: 22, height: 22, flexShrink: 0, borderRadius: 999, cursor: 'pointer', border: `1px solid ${i === correctIdx ? t.OK : fill(0.3)}`, background: i === correctIdx ? t.OK : 'transparent', color: '#0B0D10', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11 }}>{i === correctIdx ? '✓' : ''}</button>
               <input value={o} onChange={(e) => setOption(i, e.target.value)} placeholder={`Option ${String.fromCharCode(65 + i)}`} style={input} />
-              {options.length > 2 && <button onClick={() => removeOption(i)} style={{ ...iconBtn, flexShrink: 0 }}>✕</button>}
+              {!locked && options.length > 2 && <button onClick={() => removeOption(i)} style={{ ...iconBtn, flexShrink: 0 }}>✕</button>}
             </div>
           ))}
-          {options.length < 6 && <button onClick={addOption} style={{ alignSelf: 'flex-start', fontSize: 12, fontWeight: 600, color: t.accent, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>+ Add option</button>}
+          {!locked && options.length < 6 && <button onClick={addOption} style={{ alignSelf: 'flex-start', fontSize: 12, fontWeight: 600, color: t.accent, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>+ Add option</button>}
         </div>
       ) : (
-        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8, ...lockWrap }}>
           <div>
             <label style={label}>Model answer (AI grades against this)</label>
             <textarea value={q.correctAnswer || ''} onChange={(e) => onChange({ correctAnswer: e.target.value })} style={{ ...input, minHeight: 46, resize: 'vertical' }} />
           </div>
           <input value={(q.acceptedAnswers || []).join(', ')} onChange={(e) => onChange({ acceptedAnswers: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="Accepted exact answers (comma-sep)" style={input} />
+          <input value={(q.doNotAccept || []).join(', ')} onChange={(e) => onChange({ doNotAccept: e.target.value.split(',').map((x) => x.trim()).filter(Boolean) })} placeholder="Do NOT accept (comma-sep) — answers that score 0" style={input} />
           <SchemeField value={q.markScheme} onCommit={(scheme) => onChange(schemePatch(scheme))} input={input} label={label} />
+          <div>
+            <label style={label}>Marking rubric (optional — for essays/extended writing; AI awards marks per the rubric)</label>
+            <textarea value={q.rubric || ''} onChange={(e) => onChange({ rubric: e.target.value })} placeholder="Paste the full marking rubric / grid here…" style={{ ...input, minHeight: 46, resize: 'vertical', fontSize: 12.5 }} />
+          </div>
         </div>
       )}
     </div>

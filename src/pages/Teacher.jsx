@@ -125,6 +125,9 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
   const [verifying, setVerifying] = useState(false)
   const [verifyDone, setVerifyDone] = useState(0)
   const [verifyResults, setVerifyResults] = useState(null)
+  // Answer keys lock: a published exam's keys are frozen; editing them again
+  // requires an explicit unlock (so nobody changes a key "by accident").
+  const [keysLocked, setKeysLocked] = useState(false)
 
   const [editingId, setEditingId] = useState(null)
   const [title, setTitle] = useState('')
@@ -156,6 +159,7 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
     setEditingId(null); setTitle(''); setSubject('Mathematics AA'); setDurationMin(20); setDue(''); setDescription(''); setPassMark(50); setCustomQs([])
     setBounds({ ...DEFAULT_BOUNDARIES }); setPaper({ course: '', level: '', paper: '', calculator: null })
     setVerifyResults(null)
+    setKeysLocked(false)
   }
 
   // Re-solve every question with AI and compare against the recorded key.
@@ -186,6 +190,7 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
 
   // Accept the AI's suggested answer for one question.
   function applySuggestion(i, q, r) {
+    if (keysLocked) { toast('Answer keys are locked — unlock them first'); return }
     if (!r?.myAnswer) return
     let next = r.myAnswer
     if (q.type === 'mcq' && Array.isArray(q.options)) {
@@ -241,6 +246,7 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
     // rawQuestions keeps multi-part questions intact — resolveQuestions would
     // flatten them into per-part items and destroy the structure on re-save.
     setCustomQs(rawQuestions(exam).map((q) => ({ ...q, id: q.id || rid('q'), marks: q.marks || 1 })))
+    setKeysLocked(!!exam.keyLocked)
     setBounds(exam.boundaries && typeof exam.boundaries === 'object' ? { ...DEFAULT_BOUNDARIES, ...exam.boundaries } : { ...DEFAULT_BOUNDARIES })
     setPaper(exam.paper && typeof exam.paper === 'object'
       ? { course: exam.paper.course || '', level: exam.paper.level || '', paper: exam.paper.paper || '', calculator: exam.paper.calculator ?? null }
@@ -269,14 +275,41 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
       boundaries: bCustom ? bClean : null,
       paper: hasPaper ? { course: paper.course || null, level: paper.level || null, paper: paper.paper || null, calculator: paper.calculator } : null,
       questionIds: [], customQuestions: clean,
+      keyLocked: true, // keys lock automatically on publish/save — unlock is explicit
     }
-    if (editingId) { store.updateExam(editingId, payload); toast('Exam updated') }
-    else { store.addExam(payload); toast('Exam published — students can see it now') }
+    if (editingId) { store.updateExam(editingId, payload); toast('Exam updated — answer keys locked') }
+    else { store.addExam(payload); toast('Exam published — answer keys locked, students can see it now') }
     resetDraft()
   }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* OFFICIAL DIGITIZED EXAMS — keys entered from the official mark schemes, read-only */}
+      <section style={{ ...t.GLASS, borderRadius: 24, padding: '22px 24px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6, flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>Official exams</div>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, padding: '4px 11px', borderRadius: 999, background: t.hexA(t.OK, 0.1), border: `1px solid ${t.hexA(t.OK, 0.35)}`, color: t.OK }}>🔒 Keys locked to the mark scheme</span>
+        </div>
+        <div style={{ fontSize: 12, color: sub(0.55), marginBottom: 12 }}>
+          Answer keys, accepted variants, Do-NOT-accept lists and marking rubrics were entered manually from the official mark schemes, with the original numbering and marks. These exams cannot be edited from the app.
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 12 }}>
+          {store.exams.filter((e) => e.official).map((e) => {
+            const marks = (e.customQuestions || []).reduce((s, q) => s + questionMarks(q), 0)
+            const qn = e.customQuestions?.length || 0
+            return (
+              <div key={e.id} style={{ padding: '14px 16px', borderRadius: 14, background: fill(0.03), border: `1px solid ${t.hexA(t.OK, 0.25)}` }}>
+                <div style={{ fontSize: 13.5, fontWeight: 700 }}>{e.title}</div>
+                <div style={{ fontSize: 11.5, color: sub(0.5), marginTop: 4 }}>{e.subject} · {qn} Q · {marks} marks · {e.durationMin} min</div>
+                <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
+                  <button onClick={() => onGo('exams')} style={{ background: 'none', border: 'none', color: t.brand === 'BIST' ? '#8A6A00' : t.accent, cursor: 'pointer', fontSize: 12.5, fontWeight: 700, padding: 0 }}>View as student →</button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
       {/* PUBLISHED EXAMS */}
       {store.customExams.length > 0 && (
         <section style={{ ...t.GLASS, borderRadius: 24, padding: '22px 24px' }}>
@@ -290,7 +323,7 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
               const marks = (e.customQuestions || []).reduce((s, q) => s + questionMarks(q), 0) + (e.questionIds?.length || 0)
               return (
                 <div key={e.id} style={{ padding: '14px 16px', borderRadius: 14, background: fill(0.03), border: `1px solid ${fill(0.08)}` }}>
-                  <div style={{ fontSize: 13.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title}{editingId === e.id ? ' · editing…' : ''}</div>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.keyLocked ? '🔒 ' : ''}{e.title}{editingId === e.id ? ' · editing…' : ''}</div>
                   <div style={{ fontSize: 11.5, color: sub(0.5), marginTop: 4 }}>{e.subject} · {qn} Q · {marks} marks · {e.durationMin} min</div>
                   <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
                     <button onClick={() => startEdit(e)} style={{ background: 'none', border: 'none', color: t.brand === 'BIST' ? '#8A6A00' : t.accent, cursor: 'pointer', fontSize: 12.5, fontWeight: 700, padding: 0 }}>Edit</button>
@@ -384,8 +417,29 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
         {/* add tools */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
           <span style={{ ...label, marginBottom: 0 }}>Questions ({customQs.length})</span>
-          <button onClick={() => addBlank('text')} style={{ ...t.ghostBtn, padding: '8px 14px' }}>+ Written</button>
-          <button onClick={() => addBlank('mcq')} style={{ ...t.ghostBtn, padding: '8px 14px' }}>+ Multiple choice</button>
+          {keysLocked ? (
+            <>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 700, padding: '6px 13px', borderRadius: 999, background: t.hexA(t.OK, 0.1), border: `1px solid ${t.hexA(t.OK, 0.35)}`, color: t.OK }}>
+                🔒 Answer keys locked
+              </span>
+              <button
+                onClick={() => {
+                  if (typeof window !== 'undefined' && window.confirm('Unlock the answer keys of this exam?\n\nKeys were locked when the exam was published so they can’t be changed by accident. They will lock again automatically when you save.')) {
+                    setKeysLocked(false)
+                    toast('Answer keys unlocked — they will re-lock on save')
+                  }
+                }}
+                style={{ ...t.ghostBtn, padding: '8px 14px' }}
+              >
+                Unlock to edit keys
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => addBlank('text')} style={{ ...t.ghostBtn, padding: '8px 14px' }}>+ Written</button>
+              <button onClick={() => addBlank('mcq')} style={{ ...t.ghostBtn, padding: '8px 14px' }}>+ Multiple choice</button>
+            </>
+          )}
           {customQs.length > 0 && (
             <button onClick={runVerify} disabled={verifying} title="AI re-solves every question independently and flags any answer key it disagrees with" style={{ ...t.ghostBtn, padding: '8px 14px', marginLeft: 'auto', opacity: verifying ? 0.6 : 1 }}>
               {verifying
@@ -420,6 +474,7 @@ function ExamsTab({ t, store, toast, aiOn, onConnect, onGo, reduceMotion, label,
                     t={t}
                     q={q}
                     index={i}
+                    locked={keysLocked}
                     onChange={(patch) => updateQ(i, patch)}
                     onRemove={() => removeQ(i)}
                     onMoveUp={() => moveQ(i, -1)}

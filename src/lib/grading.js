@@ -162,7 +162,24 @@ const GRADER_SYSTEM =
   'expanded, with/without units). For written subjects, give credit when the ' +
   'answer conveys the required ideas even if worded differently or with minor ' +
   'spelling slips, and award partial credit for partially correct answers. ' +
+  'When the question carries an official mark-scheme key (Accepted / Do NOT accept ' +
+  'lists, exact-wording rules, or a marking rubric), those rules OVERRIDE your own ' +
+  'judgement — follow them to the letter. ' +
   'Respond with ONLY the JSON object, no other text.'
+
+// Official-mark-scheme context shared by the text and image grading prompts:
+// the Accepted variants, the Do-NOT-accept list, exact-wording and strictness
+// rules. This is what makes grading follow the official key, not AI opinion.
+function keyContext(question) {
+  let out = ''
+  const acc = Array.isArray(question.acceptedAnswers) ? question.acceptedAnswers.filter(Boolean) : []
+  if (acc.length) out += `Accepted answers (award FULL marks for any of these, or a clear equivalent permitted by the notes): ${acc.map((a) => `"${a}"`).join(' · ')}\n`
+  const dna = Array.isArray(question.doNotAccept) ? question.doNotAccept.filter(Boolean) : []
+  if (dna.length) out += `Do NOT accept (award 0 if the student's answer matches or includes any of these): ${dna.map((a) => `"${a}"`).join(' · ')}\n`
+  if (question.exactWording) out += 'RULE: the answer must use the words as they appear in the text — do NOT accept paraphrases.\n'
+  if (dna.length || question.exactWording) out += 'RULE: do not award the mark if the answer is incomplete, or if it adds irrelevant information that shifts the focus of the answer. Spelling/grammar slips are fine if the meaning is unchanged.\n'
+  return out
+}
 
 // Defensive JSON parse: strips markdown fences / stray prose around the object.
 export function parseGraderJSON(text) {
@@ -212,10 +229,52 @@ async function gradeTextWithAI(question, studentAnswer, local, signal) {
   }
 
   const scheme = typeof question.markScheme === 'string' && question.markScheme ? `Mark scheme: ${question.markScheme}\n` : ''
+  const maxMk = Math.max(1, Math.round(Number(question.marks) || 1))
+
+  // Rubric-marked extended writing: the AI awards whole marks per the official
+  // rubric and reports them; score is the awarded fraction of the maximum.
+  if (question.rubric) {
+    const user =
+      subject +
+      `Task: ${fullPrompt(question)}\n\n` +
+      `OFFICIAL MARKING RUBRIC (maximum ${maxMk} marks):\n${question.rubric}\n\n` +
+      scheme +
+      `Student's response:\n${studentAnswer}\n\n` +
+      `Mark the response strictly against the rubric, criterion by criterion, exactly as an examiner would (apply any word-count rules it states). Award whole marks only.\n` +
+      'Return ONLY this JSON: ' +
+      `{ "awardedMarks": integer 0-${maxMk}, "breakdown": "per-criterion marks in one line, e.g. Wc 3/5 · Wv 2/3 …", ` +
+      '"feedback": "2-3 sentences for the student", "errorStep": "main weakness or null", ' +
+      '"confidence": 0-1 }'
+    const text = await callAnthropic({
+      system: GRADER_SYSTEM,
+      messages: [{ role: 'user', content: user }],
+      maxTokens: 1600,
+      temperature: 0,
+      model: MODEL,
+      signal,
+    })
+    const obj = parseGraderJSON(text)
+    // parseGraderJSON doesn't know awardedMarks — recover it from the raw JSON.
+    let awarded = null
+    try {
+      const s = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)
+      const raw = JSON.parse(s.replace(/^```(?:json)?/i, '').replace(/```$/i, ''))
+      if (typeof raw.awardedMarks === 'number') awarded = Math.max(0, Math.min(maxMk, Math.round(raw.awardedMarks)))
+      if (typeof raw.breakdown === 'string' && raw.breakdown) obj.feedback = `${raw.breakdown} — ${obj.feedback}`
+    } catch { /* keep score from parseGraderJSON */ }
+    if (awarded !== null) {
+      obj.score = awarded / maxMk
+      obj.correct = awarded === maxMk
+      obj.equivalent = obj.correct
+    }
+    return obj
+  }
+
   const user =
     subject +
     `Question: ${fullPrompt(question)}\n` +
-    `Expected answer: ${question.correctAnswer}\n` +
+    `Expected (target) answer: ${question.correctAnswer}\n` +
+    keyContext(question) +
     scheme +
     `Student's answer: ${studentAnswer}\n\n` +
     'Return ONLY this JSON: ' +
@@ -252,7 +311,9 @@ async function gradeImageWithAI(question, img, signal) {
       '\nLower the confidence if the handwriting is hard to read.'
     : subject +
       `Question: ${fullPrompt(question)}\n` +
-      `Expected answer: ${question.correctAnswer}\n` +
+      `Expected (target) answer: ${question.correctAnswer}\n` +
+      keyContext(question) +
+      (question.rubric ? `OFFICIAL MARKING RUBRIC (maximum ${Math.max(1, Math.round(Number(question.marks) || 1))} marks) — follow it strictly:\n${question.rubric}\n` : '') +
       (typeof question.markScheme === 'string' && question.markScheme ? `Mark scheme: ${question.markScheme}\n` : '') +
       "The image is the student's handwritten/drawn answer and working. Read it carefully and grade it.\n" +
       'Return ONLY this JSON: ' +
@@ -277,9 +338,11 @@ async function gradeImageWithAI(question, img, signal) {
 // Public: grade one question (handles MCQ + text/image, both layers, fallbacks)
 // Should a human check this AI judgement? Low confidence, partial credit, or
 // an offline fallback on a written answer all warrant a teacher's eye.
-function reviewFlag(res) {
+function reviewFlag(res, question) {
   if (res.source === 'local-fallback') return !res.correct
   if (res.source !== 'ai') return false
+  // Rubric-marked extended writing is always worth a teacher's eye.
+  if (question?.rubric) return true
   const lowConf = res.confidence !== null && res.confidence < 0.8
   const partial = res.score > 0 && res.score < 1
   return lowConf || partial
@@ -287,7 +350,34 @@ function reviewFlag(res) {
 
 // ===========================================================================
 export async function gradeQuestion(question, studentAnswer, signal) {
-  const answered = studentAnswer != null && (isImageAnswer(studentAnswer) ? true : String(studentAnswer).trim() !== '')
+  const answered = studentAnswer != null && (
+    isImageAnswer(studentAnswer) ? true
+    : Array.isArray(studentAnswer) ? studentAnswer.length > 0
+    : String(studentAnswer).trim() !== ''
+  )
+
+  // ---- multi-select MCQ ("tick N boxes"): deterministic per-tick marking ----
+  if (question.type === 'mcq' && question.multi && Array.isArray(question.correctAnswers)) {
+    const picked = Array.isArray(studentAnswer) ? studentAnswer : answered ? [studentAnswer] : []
+    const hits = picked.filter((p) => question.correctAnswers.includes(p)).length
+    const score = question.correctAnswers.length ? hits / question.correctAnswers.length : 0
+    return {
+      id: question.id,
+      answered,
+      correct: score === 1 && picked.length === question.correctAnswers.length,
+      score,
+      source: 'local',
+      feedback: !answered
+        ? 'No options selected.'
+        : score === 1
+          ? 'Correct.'
+          : `${hits} of ${question.correctAnswers.length} correct — the right options are: ${question.correctAnswers.join(' · ')}`,
+      errorStep: null,
+      confidence: 1,
+      points: null,
+      needsReview: false,
+    }
+  }
 
   // ---- MCQ: deterministic ----
   if (question.type === 'mcq') {
@@ -340,7 +430,7 @@ export async function gradeQuestion(question, studentAnswer, signal) {
         confidence: ai.confidence,
         points: ai.points ?? null,
       }
-      return { ...out, needsReview: reviewFlag(out) }
+      return { ...out, needsReview: reviewFlag(out, question) }
     } catch (err) {
       const isUnavailable = err instanceof AIUnavailableError
       return {
@@ -361,7 +451,25 @@ export async function gradeQuestion(question, studentAnswer, signal) {
   }
 
   // ---- TEXT: Layer 1 always, Layer 2 when reachable ----
-  const local = checkLocally(studentAnswer, question.acceptedAnswers)
+  // Official "Do NOT accept" list first: an exact match with a rejected answer
+  // is deterministic — the mark scheme forbids the mark, whatever the AI thinks.
+  const dna = Array.isArray(question.doNotAccept) ? question.doNotAccept.filter(Boolean) : []
+  if (!question.rubric && dna.some((d) => canonical(d) === canonical(studentAnswer))) {
+    return {
+      id: question.id,
+      answered: true,
+      correct: false,
+      score: 0,
+      source: 'local',
+      feedback: `The mark scheme explicitly does not accept this answer. Target answer: ${question.correctAnswer}.`,
+      errorStep: null,
+      confidence: 1,
+      points: null,
+      needsReview: false,
+    }
+  }
+
+  const local = question.rubric ? { correct: false, matchedBy: null } : checkLocally(studentAnswer, question.acceptedAnswers)
 
   // If Layer 1 already confirms a match, we can trust it — but still ask AI for
   // a one-line of feedback opportunistically. To keep grading snappy and robust
@@ -395,7 +503,7 @@ export async function gradeQuestion(question, studentAnswer, signal) {
       confidence: ai.confidence,
       points: ai.points ?? null,
     }
-    return { ...out, needsReview: reviewFlag(out) }
+    return { ...out, needsReview: reviewFlag(out, question) }
   } catch (err) {
     // Fall back to Layer 1 result on any AI/parse failure.
     const isUnavailable = err instanceof AIUnavailableError

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { EXAM_QUESTIONS, EXAM_META } from '../data/examQuestions.js'
+import { OFFICIAL_EXAMS } from '../data/officialExams.js'
 import { api } from './api.js'
 
 // Shared store for teacher-authored content and recorded attempts.
@@ -282,7 +283,7 @@ export function useContentStore({ cloud = false, session = null, notify, onAuthE
     mode,
     syncing,
     refresh,
-    exams: [builtinExam(), ...customExams],
+    exams: [builtinExam(), ...OFFICIAL_EXAMS, ...customExams],
     customExams,
     announcements: isCloud ? cloudData.announcements : data.announcements,
     addExam,
@@ -326,12 +327,15 @@ export function questionMarks(q) {
 
 // Resolve an exam definition into the flat question array the ExamModule runs:
 // a multi-part question becomes consecutive items sharing a stem, labelled
-// 2(a), 2(b)… so grading, navigation and attempts stay per-part.
+// 2(a), 2(b)… so grading, navigation and attempts stay per-part. Official
+// digitized exams carry explicit `number`/`label` overrides so numbering
+// matches the printed paper exactly.
 export function resolveQuestions(exam) {
   const out = []
   let n = 0
   for (const q of rawQuestions(exam)) {
     n++
+    const num = q.number != null ? String(q.number) : String(n)
     if (Array.isArray(q.parts) && q.parts.length) {
       q.parts.forEach((p, i) => {
         const letter = p.key || String.fromCharCode(97 + i)
@@ -339,21 +343,24 @@ export function resolveQuestions(exam) {
           id: `${q.id}__${letter}`,
           type: 'text',
           subject: q.subject,
-          topic: q.topic,
+          topic: p.topic || q.topic,
           stem: q.prompt,
           partLabel: letter,
-          displayLabel: `${n}(${letter})`,
+          displayLabel: p.label || `${num}(${letter})`,
           prompt: p.prompt || '',
           latex: p.latex || '',
           marks: Number(p.marks) || 1,
           correctAnswer: p.correctAnswer || '',
           acceptedAnswers: p.acceptedAnswers || [],
+          doNotAccept: p.doNotAccept || [],
+          rubric: p.rubric || '',
+          exactWording: !!p.exactWording,
           markScheme: p.markScheme,
           workingNotes: p.workingNotes || q.workingNotes || '',
         })
       })
     } else {
-      out.push({ ...q, displayLabel: String(n) })
+      out.push({ ...q, displayLabel: num })
     }
   }
   return out
@@ -363,12 +370,15 @@ export function examMeta(exam) {
   return {
     title: exam.title,
     subject: exam.subject,
-    subtitle: exam.builtin ? 'Mixed topics · No calculator' : 'Set by your teacher',
+    subtitle: exam.official ? 'Official paper · answer key from the mark scheme' : exam.builtin ? 'Mixed topics · No calculator' : 'Set by your teacher',
     description: exam.description || '',
     durationSeconds: (exam.durationMin || 20) * 60,
     passMark: Number(exam.passMark) >= 0 ? Number(exam.passMark) : 50,
     boundaries: exam.boundaries || null,
     paper: exam.paper || null,
+    resources: Array.isArray(exam.resources) ? exam.resources : null,
+    locked: !!exam.locked,
+    official: !!exam.official,
   }
 }
 
